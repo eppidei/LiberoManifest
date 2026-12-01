@@ -1,401 +1,299 @@
 @echo off
-setlocal EnableExtensions DisableDelayedExpansion
+setlocal EnableExtensions EnableDelayedExpansion
 REM ============================================================================
-REM LiberoManifest.bat — Standalone Multi-Repo & Workspace Bootstrapper (Windows)
-REM Usage:
-REM   LiberoManifest.bat [sync|init|status] [--force-cfg] [--manifest <file>]
-REM     sync   (default) Ensure local Git, sync REPO entries, copy templates
-REM     init   Detach from LiberoManifest remote (if cloned) & initialize fresh Git
-REM     status Show git status of workspace root and all manifest REPO entries
+REM LiberoManifest.bat — Create a Libero Project Git Repo + LiberoScripts Subtree
+REM All configuration values MUST be defined in LiberoManifest.cfg (no defaults)
 REM ============================================================================
 
-set "ACTION=sync"
+set "SCRIPT_DIR=%~dp0"
+if "!SCRIPT_DIR:~-1!"=="\" set "SCRIPT_DIR=!SCRIPT_DIR:~0,-1!"
+
+set "MANIFEST_FILE=%CD%\LiberoManifest.cfg"
+if not exist "!MANIFEST_FILE!" if exist "!SCRIPT_DIR!\LiberoManifest.cfg" (
+    set "MANIFEST_FILE=!SCRIPT_DIR!\LiberoManifest.cfg"
+)
+
+REM Zero built-in defaults: every value must come from LiberoManifest.cfg
+set "PROJECT_NAME="
+set "SCRIPTS_REPO_URL="
+set "SCRIPTS_BRANCH="
+set "SCRIPTS_PREFIX="
+set "CFG_TEMPLATE_SRC="
+set "CFG_DEST="
+
 set "FORCE_CFG=0"
-set "MANIFEST_OVERRIDE="
+set "UPDATE_MODE=0"
+set "SHOW_HELP=0"
 
-:ParseArgs
-if "%~1"=="" goto :ArgsDone
-if /i "%~1"=="sync"        ( set "ACTION=sync"   & shift & goto :ParseArgs )
-if /i "%~1"=="init"        ( set "ACTION=init"   & shift & goto :ParseArgs )
-if /i "%~1"=="status"      ( set "ACTION=status" & shift & goto :ParseArgs )
-if /i "%~1"=="--force-cfg" ( set "FORCE_CFG=1"   & shift & goto :ParseArgs )
-if /i "%~1"=="/force-cfg"  ( set "FORCE_CFG=1"   & shift & goto :ParseArgs )
-if /i "%~1"=="--manifest"  ( set "MANIFEST_OVERRIDE=%~2" & shift & shift & goto :ParseArgs )
-if /i "%~1"=="-h"          goto :Usage
-if /i "%~1"=="--help"      goto :Usage
-if /i "%~1"=="/?"          goto :Usage
-echo [ERROR] Unknown argument: %~1
+REM 1. Parse operational CLI flags only
+:parse_args
+if "%~1"=="" goto :args_done
+set "ARG=%~1"
+set "NEXT_ARG=%~2"
+
+if /i "!ARG!"=="-h"          (set "SHOW_HELP=1"   & shift & goto :parse_args)
+if /i "!ARG!"=="--help"      (set "SHOW_HELP=1"   & shift & goto :parse_args)
+if /i "!ARG!"=="/?"          (set "SHOW_HELP=1"   & shift & goto :parse_args)
+if /i "!ARG!"=="help"        (set "SHOW_HELP=1"   & shift & goto :parse_args)
+if /i "!ARG!"=="--force-cfg" (set "FORCE_CFG=1"   & shift & goto :parse_args)
+if /i "!ARG!"=="/force-cfg"  (set "FORCE_CFG=1"   & shift & goto :parse_args)
+if /i "!ARG!"=="--update"    (set "UPDATE_MODE=1" & shift & goto :parse_args)
+if /i "!ARG!"=="/update"     (set "UPDATE_MODE=1" & shift & goto :parse_args)
+
+for %%M in (-m -manifest --manifest) do (
+    if /i "!ARG!"=="%%M" (
+        if "!NEXT_ARG!"=="" (
+            echo [ERROR] Missing file path after "!ARG!".
+            echo [TIP  ] Pass a valid config file, e.g.: %~nx0 --manifest .\LiberoManifest.cfg
+            exit /b 1
+        )
+        set "MANIFEST_FILE=!NEXT_ARG!"
+        shift & shift & goto :parse_args
+    )
+)
+
+echo [ERROR] Unsupported command-line argument "!ARG!".
+echo [TIP  ] Project and repository settings must be set inside "LiberoManifest.cfg" ^(run %~nx0 --help for options^).
 exit /b 1
 
-:Usage
-echo Usage: %~nx0 [sync^|init^|status] [--force-cfg] [--manifest ^<path^>]
-echo   sync   ^(default^) Ensure local Git, sync REPO entries, copy missing templates
-echo   init   Detach from LiberoManifest template remote ^(if cloned^) ^& run sync
-echo   status Show git status of workspace root and all manifest REPO entries
-exit /b 0
+:args_done
+if "!SHOW_HELP!"=="1" (call :show_help & exit /b 0)
 
-:ArgsDone
-set "WORKSPACE_ROOT=%~dp0"
-if "%WORKSPACE_ROOT:~-1%"=="\" set "WORKSPACE_ROOT=%WORKSPACE_ROOT:~0,-1%"
-
-if defined MANIFEST_OVERRIDE (
-    set "MANIFEST_FILE=%MANIFEST_OVERRIDE%"
-) else if exist "%WORKSPACE_ROOT%\LiberoManifest.cfg" (
-    set "MANIFEST_FILE=%WORKSPACE_ROOT%\LiberoManifest.cfg"
-) else (
-    echo [ERROR] Manifest file 'LiberoManifest.cfg' not found in '%WORKSPACE_ROOT%'.
+REM 2. Enforce presence of LiberoManifest.cfg
+if not exist "!MANIFEST_FILE!" (
+    echo [ERROR] Configuration file not found: "!MANIFEST_FILE!"
+    echo [TIP  ] Copy "LiberoManifest.cfg" into "%CD%" ^(or pass --manifest ^<path^>^) and fill all mandatory fields.
     exit /b 1
 )
 
-echo ======================================================================
-echo  LiberoManifest [%ACTION%]
-echo  Workspace : %WORKSPACE_ROOT%
-echo  Manifest  : %MANIFEST_FILE%
-echo ======================================================================
+REM 3. Parse LiberoManifest.cfg
+set "CFG_PARSE_ERR=0"
+call :load_manifest "!MANIFEST_FILE!"
+if "!CFG_PARSE_ERR!"=="1" exit /b 1
 
-call :CheckWinPathLength "%WORKSPACE_ROOT%\scripts"
+REM 4. Validate all mandatory fields (collect all errors + tips before exiting)
+set "MISSING=0"
+call :require_field PROJECT_NAME     "Set the new project folder name, e.g.: PROJECT_NAME = ode_reference_design"
+call :require_field SCRIPTS_REPO_URL "Set the LiberoScripts Git URL, e.g.: SCRIPTS_REPO_URL = https://github.com/my-org/LiberoScripts.git"
+call :require_field SCRIPTS_BRANCH   "Set the branch or tag to pull, e.g.: SCRIPTS_BRANCH = main"
+call :require_field SCRIPTS_PREFIX   "Set the target subtree folder inside the project, e.g.: SCRIPTS_PREFIX = scripts"
+call :require_field CFG_TEMPLATE_SRC "Set the template source path, e.g.: CFG_TEMPLATE_SRC = scripts/BuildCfgTemplate.tcl"
+call :require_field CFG_DEST         "Set the config destination path, e.g.: CFG_DEST = src/BuildCfg.tcl"
 
-if /i "%ACTION%"=="status" (
-    call :RunStatus
-    if errorlevel 1 exit /b 1
-    exit /b 0
+if not "!MISSING!"=="0" (
+    echo [ABORT] !MISSING! mandatory field^(s^) missing or invalid in "!MANIFEST_FILE!".
+    exit /b 1
 )
 
-call :EnsureLocalGitRepo
-if errorlevel 1 exit /b 1
-
-call :EnsureGitignore
-
-REM Pass 1: Clone or sync REPO entries (comments & blank lines filtered up front)
-for /f "tokens=1-4 delims=|" %%A in ('findstr /r /v "^[ 	]*# ^[ 	]*$" "%MANIFEST_FILE%"') do (
-    call :DispatchLine "1" "%%A" "%%B" "%%C" "%%D"
-    if errorlevel 1 exit /b 1
-)
-
-REM Pass 2: Execute COPY rules (e.g. scripts/BuildCfgTemplate.tcl -> src/BuildCfg.tcl)
-for /f "tokens=1-4 delims=|" %%A in ('findstr /r /v "^[ 	]*# ^[ 	]*$" "%MANIFEST_FILE%"') do (
-    call :DispatchLine "2" "%%A" "%%B" "%%C" "%%D"
-    if errorlevel 1 exit /b 1
-)
-
-echo ======================================================================
-echo  Workspace ready:
-echo    1. Edit 'src\BuildCfg.tcl'
-echo    2. Export *_recursive.tcl into 'src\'
-echo    3. Run 'scripts\LiberoProject.tcl' in Libero ^(builds full src\ tree^)
-echo ======================================================================
-exit /b 0
-
-REM ----------------------------------------------------------------------------
-REM Subroutines
-REM ----------------------------------------------------------------------------
-
-:EnsureLocalGitRepo
-where git >nul 2>nul
+where git >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] 'git' is required but was not found in PATH.
-    exit /b 1
-)
-if not exist "%WORKSPACE_ROOT%\.git" (
-    echo [GIT ] Initializing new local Git repository in '%WORKSPACE_ROOT%'
-    git -C "%WORKSPACE_ROOT%" init
-    if errorlevel 1 exit /b 1
-    exit /b 0
-)
-
-set "ORIGIN_URL="
-for /f "delims=" %%U in ('git -C "%WORKSPACE_ROOT%" remote get-url origin 2^>nul') do set "ORIGIN_URL=%%U"
-if not defined ORIGIN_URL exit /b 0
-
-echo "%ORIGIN_URL%" | findstr /i "LiberoManifest" >nul 2>nul
-if errorlevel 1 exit /b 0
-
-if /i "%ACTION%"=="init" (
-    echo [GIT ] Detaching workspace from template repository ^(%ORIGIN_URL%^)
-    rmdir /s /q "%WORKSPACE_ROOT%\.git"
-    git -C "%WORKSPACE_ROOT%" init
-    if errorlevel 1 exit /b 1
-) else (
-    echo [WARN] Workspace Git 'origin' still points to '%ORIGIN_URL%'.
-    echo        Run '%~nx0 init' if starting a new FPGA project repository.
-)
-exit /b 0
-
-:DispatchLine
-set "PASS=%~1"
-set "KIND=%~2"
-set "F1=%~3"
-set "F2=%~4"
-set "F3=%~5"
-
-call :Trim KIND
-if "%KIND%"=="" exit /b 0
-if "%KIND:~0,1%"=="#" exit /b 0
-
-call :Trim F1
-call :Trim F2
-call :Trim F3
-
-if "%PASS%"=="1" (
-    if /i "%KIND%"=="REPO" (
-        call :SyncRepo "%F1%" "%F2%" "%F3%"
-        if errorlevel 1 exit /b 1
-    )
-    exit /b 0
-)
-
-if /i "%KIND%"=="REPO" exit /b 0
-if /i "%KIND%"=="COPY" (
-    call :CopyEntry "%F1%" "%F2%" "%F3%"
-    if errorlevel 1 exit /b 1
-    exit /b 0
-)
-
-echo [ERROR] Unknown manifest directive '%KIND%' in '%MANIFEST_FILE%'.
-exit /b 1
-
-:NormalizeRelPath
-set "NP_VAL=%~2"
-if not defined NP_VAL ( set "%~1=" & exit /b 0 )
-set "NP_VAL=%NP_VAL:\=/%"
-:StripLeadSlash
-if defined NP_VAL if "%NP_VAL:~0,1%"=="/" ( set "NP_VAL=%NP_VAL:~1%" & goto :StripLeadSlash )
-:StripTrailSlash
-if defined NP_VAL if "%NP_VAL:~-1%"=="/" ( set "NP_VAL=%NP_VAL:~0,-1%" & goto :StripTrailSlash )
-set "%~1=%NP_VAL%"
-exit /b 0
-
-:SyncRepo
-call :NormalizeRelPath REL_P "%~1"
-set "REPO_URL=%~2"
-set "REPO_REF=%~3"
-
-if "%REL_P%"=="" (
-    echo [ERROR] Empty target path in REPO directive.
-    exit /b 1
-)
-if "%REPO_URL%"=="" (
-    echo [ERROR] Empty repository URL for REPO '%REL_P%'.
+    echo [ERROR] "git" was not found in PATH.
+    echo [TIP  ] Install Git for Windows and verify "git --version" works in your terminal.
     exit /b 1
 )
 
-set "REL_WIN=%REL_P:/=\%"
-set "ABS_P=%WORKSPACE_ROOT%\%REL_WIN%"
+set "SCRIPTS_PREFIX=!SCRIPTS_PREFIX:\=/!"
+if "!SCRIPTS_PREFIX:~0,1!"=="/" set "SCRIPTS_PREFIX=!SCRIPTS_PREFIX:~1!"
+if "!SCRIPTS_PREFIX:~-1!"=="/"  set "SCRIPTS_PREFIX=!SCRIPTS_PREFIX:~0,-1!"
 
-call :AppendGitignoreEntry "%REL_P%/"
+for %%I in ("!PROJECT_NAME!") do (set "TARGET_REPO=%%~fI" & set "REPO_LEAF=%%~nxI")
 
-if exist "%ABS_P%\.git" goto :UpdateExistingRepo
-
-if exist "%ABS_P%\*" (
-    for /f "delims=" %%X in ('dir /b /a "%ABS_P%" 2^>nul') do (
-        echo [WARN] Directory '%REL_P%' already exists and is non-empty; skipping clone.
-        exit /b 0
-    )
-)
-
-echo [REPO] Cloning '%REPO_URL%' -^> '%REL_P%'
-git clone "%REPO_URL%" "%ABS_P%"
-if errorlevel 1 exit /b 1
-if "%REPO_REF%"=="" exit /b 0
-
-call :CheckoutRef "%ABS_P%" "%REPO_REF%" "0"
-if errorlevel 1 exit /b 1
-exit /b 0
-
-:UpdateExistingRepo
-echo [REPO] Checking existing repository: %REL_P%
-set "IS_DIRTY="
-for /f "delims=" %%S in ('git -C "%ABS_P%" status --porcelain 2^>nul') do set "IS_DIRTY=1"
-if defined IS_DIRTY (
-    echo [WARN] Uncommitted changes in '%REL_P%'; skipping update to protect local edits.
-    exit /b 0
-)
-
-git -C "%ABS_P%" fetch --prune --tags origin
-if errorlevel 1 exit /b 1
-
-if not "%REPO_REF%"=="" (
-    call :CheckoutRef "%ABS_P%" "%REPO_REF%" "1"
-    if errorlevel 1 exit /b 1
-    exit /b 0
-)
-
-REM No explicit ref -> fast-forward current branch if tracking origin
-set "CUR_BRANCH="
-for /f "delims=" %%B in ('git -C "%ABS_P%" symbolic-ref --quiet --short HEAD 2^>nul') do set "CUR_BRANCH=%%B"
-if defined CUR_BRANCH (
-    git -C "%ABS_P%" show-ref --verify --quiet "refs/remotes/origin/%CUR_BRANCH%"
-    if not errorlevel 1 (
-        git -C "%ABS_P%" merge --ff-only "origin/%CUR_BRANCH%"
-        if errorlevel 1 exit /b 1
-    )
-)
-exit /b 0
-
-:CheckoutRef
-set "CO_DIR=%~1"
-set "CO_REF=%~2"
-set "DO_MERGE=%~3"
-
-git -C "%CO_DIR%" show-ref --verify --quiet "refs/remotes/origin/%CO_REF%"
-if not errorlevel 1 (
-    git -C "%CO_DIR%" show-ref --verify --quiet "refs/heads/%CO_REF%"
-    if not errorlevel 1 (
-        git -C "%CO_DIR%" checkout "%CO_REF%"
-        if errorlevel 1 exit /b 1
-    ) else (
-        git -C "%CO_DIR%" checkout -b "%CO_REF%" --track "origin/%CO_REF%"
-        if errorlevel 1 exit /b 1
-    )
-    if "%DO_MERGE%"=="1" (
-        git -C "%CO_DIR%" merge --ff-only "origin/%CO_REF%"
-        if errorlevel 1 exit /b 1
-    )
-    exit /b 0
-)
-
-git -C "%CO_DIR%" show-ref --verify --quiet "refs/tags/%CO_REF%"
-if not errorlevel 1 (
-    git -C "%CO_DIR%" checkout "tags/%CO_REF%"
-    if errorlevel 1 exit /b 1
-    exit /b 0
-)
-
-git -C "%CO_DIR%" checkout "%CO_REF%"
-if errorlevel 1 exit /b 1
-exit /b 0
-
-:CopyEntry
-call :NormalizeRelPath SRC_REL "%~1"
-call :NormalizeRelPath DST_REL "%~2"
-set "CP_MODE=%~3"
-if "%CP_MODE%"=="" set "CP_MODE=once"
-
-set "SRC_WIN=%SRC_REL:/=\%"
-set "DST_WIN=%DST_REL:/=\%"
-set "SRC_ABS=%WORKSPACE_ROOT%\%SRC_WIN%"
-set "DST_ABS=%WORKSPACE_ROOT%\%DST_WIN%"
-
-if not exist "%SRC_ABS%" (
-    echo [ERROR] Template/source file not found: '%SRC_ABS%' ^(verify its REPO cloned cleanly^)
+if exist "!TARGET_REPO!" if "!UPDATE_MODE!"=="0" if "!FORCE_CFG!"=="0" (
+    echo [ERROR] Target project directory "!TARGET_REPO!" already exists.
+    echo [TIP  ] Change PROJECT_NAME in "!MANIFEST_FILE!", or pass --update ^(to pull latest scripts^) / --force-cfg ^(to reset !CFG_DEST!^).
     exit /b 1
 )
 
-for %%P in ("%DST_ABS%") do (
-    if not exist "%%~dpP" mkdir "%%~dpP"
+echo ======================================================================
+echo  Manifest     : !MANIFEST_FILE!
+echo  Project Repo : !TARGET_REPO!
+echo  Subtree      : !SCRIPTS_REPO_URL! ^(!SCRIPTS_BRANCH!^) -^> !SCRIPTS_PREFIX!
+echo  Config Copy  : !CFG_TEMPLATE_SRC! -^> !CFG_DEST!
+echo ======================================================================
+
+if not exist "!TARGET_REPO!" (mkdir "!TARGET_REPO!" || exit /b 1)
+pushd "!TARGET_REPO!" || exit /b 1
+
+if not exist ".git" (
+    echo [GIT ] Initializing "!REPO_LEAF!"...
+    git init || goto :fail_in_repo
 )
 
-if not exist "%DST_ABS%" (
-    copy /y "%SRC_ABS%" "%DST_ABS%" >nul
-    if errorlevel 1 exit /b 1
-    echo [COPY] Initialized '%DST_REL%' from '%SRC_REL%'
-    exit /b 0
-)
-
-set "DO_OVERWRITE=0"
-if /i "%CP_MODE%"=="always" set "DO_OVERWRITE=1"
-if "%FORCE_CFG%"=="1" set "DO_OVERWRITE=1"
-
-if "%DO_OVERWRITE%"=="1" (
-    copy /y "%DST_ABS%" "%DST_ABS%.bak" >nul
-    copy /y "%SRC_ABS%" "%DST_ABS%" >nul
-    if errorlevel 1 exit /b 1
-    echo [COPY] Refreshed '%DST_REL%' from '%SRC_REL%' - backup saved to '%DST_REL%.bak'
-) else (
-    echo [SKIP] '%DST_REL%' already exists - kept existing file; pass --force-cfg to reset
-)
-exit /b 0
-
-:RunStatus
-if exist "%WORKSPACE_ROOT%\.git" (
-    echo --- [ROOT] . ---
-    git -C "%WORKSPACE_ROOT%" status -sb
-)
-for /f "tokens=1-2 delims=|" %%A in ('findstr /r /v "^[ 	]*# ^[ 	]*$" "%MANIFEST_FILE%"') do (
-    call :StatusLine "%%A" "%%B"
-)
-exit /b 0
-
-:StatusLine
-set "S_KIND=%~1"
-set "S_PATH=%~2"
-call :Trim S_KIND
-if /i not "%S_KIND%"=="REPO" exit /b 0
-call :Trim S_PATH
-call :NormalizeRelPath S_PATH "%S_PATH%"
-set "S_WIN=%S_PATH:/=\%"
-if exist "%WORKSPACE_ROOT%\%S_WIN%\.git" (
-    echo --- [REPO] %S_PATH% ---
-    git -C "%WORKSPACE_ROOT%\%S_WIN%" status -sb
-) else (
-    echo --- [REPO] %S_PATH% [not cloned] ---
-)
-exit /b 0
-
-:EnsureGitignore
-set "GI_FILE=%WORKSPACE_ROOT%\.gitignore"
-set "GI_NEW=0"
-if not exist "%GI_FILE%" (
-    set "GI_NEW=1"
+git rev-parse --verify HEAD >nul 2>&1
+if errorlevel 1 (
     (
-        echo # Libero SoC generated project ^& build artifacts
-    ) > "%GI_FILE%"
-)
-for %%E in (
-    "build/"
-    "*.prjx"
-    "*.log"
-    "*.Log"
-    "BuildLog.txt"
-    "*.jou"
-    "*.dmp"
-    "src/MSS/*.cxz"
-    "src/MSS/*.xml"
-    "src/MSS/*.html"
-    "*.bak"
-) do call :AppendGitignoreEntry "%%~E"
+        echo # !REPO_LEAF!
+        echo.
+        echo 1. Edit `!CFG_DEST!` ^(set `project.name`, `device`, and `constraints`^).
+        echo 2. Export `*_recursive.tcl` from Libero into `src/`.
+        echo 3. Run `!SCRIPTS_PREFIX!/LiberoProject.tcl` in Libero SoC.
+        echo 4. Update scripts: `git subtree pull --prefix !SCRIPTS_PREFIX! !SCRIPTS_REPO_URL! !SCRIPTS_BRANCH! --squash`
+        echo 5. Push scripts:   `git subtree push --prefix !SCRIPTS_PREFIX! !SCRIPTS_REPO_URL! !SCRIPTS_BRANCH!`
+    ) > ReadMe.md || goto :fail_in_repo
 
-if "%GI_NEW%"=="1" echo [INIT] Created '.gitignore' with Libero SoC ignore rules
+    (
+        echo build/
+        echo !SCRIPTS_PREFIX!/pkgIndex.tcl
+        echo *.prjx
+        echo *.log
+        echo *.Log
+        echo BuildLog.txt
+        echo *.jou
+        echo *.dmp
+        echo src/MSS/*.cxz
+        echo src/MSS/*.xml
+        echo src/MSS/*.html
+        echo *.bak
+    ) > .gitignore || goto :fail_in_repo
+
+    git add ReadMe.md .gitignore || goto :fail_in_repo
+    git commit -m "Initial commit for !REPO_LEAF!" || goto :fail_in_repo
+)
+
+set "PREFIX_WIN=!SCRIPTS_PREFIX:/=\!"
+if not exist "!PREFIX_WIN!" (
+    echo [SUBTREE] Adding LiberoScripts into "!SCRIPTS_PREFIX!"...
+    git subtree add --prefix "!SCRIPTS_PREFIX!" "!SCRIPTS_REPO_URL!" "!SCRIPTS_BRANCH!" --squash || goto :fail_in_repo
+) else if "!UPDATE_MODE!"=="1" (
+    echo [SUBTREE] Updating LiberoScripts in "!SCRIPTS_PREFIX!"...
+    git subtree pull --prefix "!SCRIPTS_PREFIX!" "!SCRIPTS_REPO_URL!" "!SCRIPTS_BRANCH!" --squash || goto :fail_in_repo
+)
+
+set "SRC_WIN=!CFG_TEMPLATE_SRC:/=\!"
+set "DST_WIN=!CFG_DEST:/=\!"
+if not exist "!SRC_WIN!" (
+    echo [ERROR] Template "!CFG_TEMPLATE_SRC!" not found after pulling "!SCRIPTS_PREFIX!".
+    echo [TIP  ] Verify CFG_TEMPLATE_SRC in "!MANIFEST_FILE!" and ensure the file exists in "!SCRIPTS_REPO_URL!" ^(!SCRIPTS_BRANCH!^).
+    goto :fail_in_repo
+)
+
+for %%D in ("!DST_WIN!\..") do if not exist "%%~fD" (mkdir "%%~fD" || goto :fail_in_repo)
+if not exist "!DST_WIN!" (
+    copy /y "!SRC_WIN!" "!DST_WIN!" >nul || goto :fail_in_repo
+    echo [COPY] Created "!CFG_DEST!" from "!CFG_TEMPLATE_SRC!"
+) else if "!FORCE_CFG!"=="1" (
+    copy /y "!DST_WIN!" "!DST_WIN!.bak" >nul
+    copy /y "!SRC_WIN!" "!DST_WIN!" >nul || goto :fail_in_repo
+    echo [COPY] Reset "!CFG_DEST!" from "!CFG_TEMPLATE_SRC!" ^(backup: "!CFG_DEST!.bak"^)
+) else (
+    echo [SKIP] Kept existing "!CFG_DEST!" ^(pass --force-cfg to overwrite^)
+)
+
+popd
+echo [DONE] Project repository "!REPO_LEAF!" is ready.
 exit /b 0
 
-:AppendGitignoreEntry
-set "ENTRY=%~1"
-set "GI_FILE=%WORKSPACE_ROOT%\.gitignore"
-if not exist "%GI_FILE%" exit /b 0
-findstr /l /x /c:"%ENTRY%" "%GI_FILE%" >nul 2>nul
-if errorlevel 1 (
-    >> "%GI_FILE%" echo %ENTRY%
+:fail_in_repo
+set "ERR_CODE=!ERRORLEVEL!"
+if "!ERR_CODE!"=="0" set "ERR_CODE=1"
+popd
+echo [ERROR] Setup failed ^(exit code !ERR_CODE!^).
+exit /b !ERR_CODE!
+
+:load_manifest
+for /f "usebackq eol=# tokens=*" %%L in ("%~1") do (
+    set "RAW_LINE=%%L"
+    call :parse_manifest_line
+    if "!CFG_PARSE_ERR!"=="1" exit /b 1
 )
 exit /b 0
 
-:CheckWinPathLength
-set "CHECK_STR=%~1"
-setlocal EnableDelayedExpansion
-set "LEN=0"
-:LenLoop
-if defined CHECK_STR (
-    set "CHECK_STR=!CHECK_STR:~1!"
-    set /a LEN+=1
-    goto :LenLoop
+:parse_manifest_line
+call :trim RAW_LINE
+if not defined RAW_LINE exit /b 0
+if "!RAW_LINE:~0,1!"=="#" exit /b 0
+
+REM Strip inline '#' comments
+for /f "eol= tokens=1 delims=#" %%C in ("!RAW_LINE!") do set "CLEAN_LINE=%%C"
+call :trim CLEAN_LINE
+if not defined CLEAN_LINE exit /b 0
+
+if "!CLEAN_LINE:~0,1!"=="=" (
+    echo [ERROR] Missing key name before "=" in "!MANIFEST_FILE!": "!CLEAN_LINE!"
+    echo [TIP  ] Every setting must use "KEY = VALUE" format ^(e.g., PROJECT_NAME = my_project^).
+    set "CFG_PARSE_ERR=1"
+    exit /b 1
 )
-if !LEN! GEQ 90 (
-    echo [WARN] Scripts path is !LEN! chars ^>= 90; Libero SoC on Windows may reject deep paths!
+
+REM Append '#' sentinel so an empty value after '=' (e.g. 'PROJECT_NAME =') still yields %%B='#'
+set "K="
+set "V_RAW="
+for /f "eol= tokens=1,* delims==" %%A in ("!CLEAN_LINE!#") do (
+    set "K=%%A"
+    set "V_RAW=%%B"
 )
-endlocal
+if not defined V_RAW (
+    echo [ERROR] Invalid syntax ^(missing "="^) in "!MANIFEST_FILE!": "!CLEAN_LINE!"
+    echo [TIP  ] Every setting must use "KEY = VALUE" format ^(e.g., PROJECT_NAME = my_project^).
+    set "CFG_PARSE_ERR=1"
+    exit /b 1
+)
+
+set "V=!V_RAW:~0,-1!"
+call :trim K
+call :trim V
+
+if /i "!K!"=="PROJECT_NAME"     (set "PROJECT_NAME=!V!"     & exit /b 0)
+if /i "!K!"=="SCRIPTS_REPO_URL" (set "SCRIPTS_REPO_URL=!V!" & exit /b 0)
+if /i "!K!"=="SCRIPTS_BRANCH"   (set "SCRIPTS_BRANCH=!V!"   & exit /b 0)
+if /i "!K!"=="SCRIPTS_PREFIX"   (set "SCRIPTS_PREFIX=!V!"   & exit /b 0)
+if /i "!K!"=="CFG_TEMPLATE_SRC" (set "CFG_TEMPLATE_SRC=!V!" & exit /b 0)
+if /i "!K!"=="CFG_DEST"         (set "CFG_DEST=!V!"         & exit /b 0)
+
+echo [WARN ] Unknown key "!K!" in "!MANIFEST_FILE!" ^(ignored^).
+echo [TIP  ] Valid keys: PROJECT_NAME, SCRIPTS_REPO_URL, SCRIPTS_BRANCH, SCRIPTS_PREFIX, CFG_TEMPLATE_SRC, CFG_DEST
 exit /b 0
 
-:Trim
-set "TR_TMP=%~1"
-call set "TR_VAL=%%%TR_TMP%%%"
-if not defined TR_VAL exit /b 0
-setlocal EnableDelayedExpansion
-set "STR=!TR_VAL:	= !"
-for /f "tokens=* delims= " %%T in ("!STR!") do set "STR=%%T"
-:TrimRight
-if defined STR if "!STR:~-1!"==" " (
-    set "STR=!STR:~0,-1!"
-    goto :TrimRight
+:require_field
+set "FNAME=%~1"
+set "FTIP=%~2"
+set "FVAL=!%FNAME%!"
+if not defined FVAL (
+    echo [ERROR] Missing mandatory field "!FNAME!" in "!MANIFEST_FILE!".
+    echo [TIP  ] !FTIP!
+    set /a MISSING+=1
+    exit /b 0
 )
-if not defined STR ( endlocal & set "%TR_TMP%=" & exit /b 0 )
-for /f "delims=" %%R in ("!STR!") do ( endlocal & set "%TR_TMP%=%%R" )
+if not "!FVAL!"=="!FVAL:<=!" (
+    echo [ERROR] Field "!FNAME!" in "!MANIFEST_FILE!" still contains a template placeholder ^("!FVAL!"^).
+    echo [TIP  ] Replace the placeholder value. !FTIP!
+    set /a MISSING+=1
+    exit /b 0
+)
+if not "!FVAL!"=="!FVAL:>=!" (
+    echo [ERROR] Field "!FNAME!" in "!MANIFEST_FILE!" still contains a template placeholder ^("!FVAL!"^).
+    echo [TIP  ] Replace the placeholder value. !FTIP!
+    set /a MISSING+=1
+    exit /b 0
+)
+exit /b 0
+
+:trim
+set "s=!%~1!"
+:trim_l
+if not defined s (set "%~1=" & exit /b 0)
+if "!s:~0,1!"==" " (set "s=!s:~1!" & goto :trim_l)
+if "!s:~0,1!"=="	" (set "s=!s:~1!" & goto :trim_l)
+:trim_r
+if not defined s (set "%~1=" & exit /b 0)
+if "!s:~-1!"==" " (set "s=!s:~0,-1!" & goto :trim_r)
+if "!s:~-1!"=="	" (set "s=!s:~0,-1!" & goto :trim_r)
+for /f "eol= delims=" %%Q in ("!s!") do set "s=%%~Q"
+set "%~1=!s!"
+exit /b 0
+
+:show_help
+echo.
+echo Usage:
+echo   %~nx0 [--manifest ^<File^>] [--update] [--force-cfg]
+echo.
+echo Options:
+echo   -m, --manifest ^<File^>  Path to configuration file ^(default: .\LiberoManifest.cfg^)
+echo   --update               Pull latest LiberoScripts subtree in an existing project repo
+echo   --force-cfg            Overwrite CFG_DEST from CFG_TEMPLATE_SRC ^(creates .bak backup^)
+echo   -h, --help, /?         Show this help message and exit
+echo.
+echo Mandatory keys in LiberoManifest.cfg:
+echo   PROJECT_NAME, SCRIPTS_REPO_URL, SCRIPTS_BRANCH, SCRIPTS_PREFIX, CFG_TEMPLATE_SRC, CFG_DEST
+echo.
 exit /b 0
