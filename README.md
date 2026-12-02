@@ -9,14 +9,9 @@ Lightweight, cross-platform (`Windows` & `Linux`) bootstrapper helper for **Micr
 ## Quick Start
 
 1. **Configure `LiberoManifest.cfg`**  
-   Open `LiberoManifest.cfg` and fill in all 6 mandatory fields (no hidden defaults are used):
+   Open `LiberoManifest.cfg` and fill in the PROJECT_NAME:
    ```ini
    PROJECT_NAME     = my_fpga_project
-   SCRIPTS_REPO_URL = https://github.com/<your-org>/LiberoScripts.git
-   SCRIPTS_BRANCH   = main
-   SCRIPTS_PREFIX   = scripts
-   CFG_TEMPLATE_SRC = scripts/BuildCfgTemplate.tcl
-   CFG_DEST         = src/BuildCfg.tcl
    ```
 
 2. **Run the Bootstrapper**
