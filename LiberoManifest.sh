@@ -324,6 +324,7 @@ EOF
 
     cat > .gitignore <<EOF || fail_in_repo $?
 build/
+sc_workspace/
 $SCRIPTS_PREFIX/pkgIndex.tcl
 *.prjx
 *.log

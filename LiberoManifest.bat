@@ -150,6 +150,7 @@ if errorlevel 1 (
 
     (
         echo build/
+        echo sc_workspace/
         echo !SCRIPTS_PREFIX!/pkgIndex.tcl
         echo *.prjx
         echo *.log
