@@ -331,6 +331,7 @@ $SCRIPTS_PREFIX/pkgIndex.tcl
 BuildLog.txt
 *.jou
 *.dmp
+src/component/
 src/MSS/*.cxz
 src/MSS/*.xml
 src/MSS/*.html

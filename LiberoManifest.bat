@@ -157,6 +157,7 @@ if errorlevel 1 (
         echo BuildLog.txt
         echo *.jou
         echo *.dmp
+        echo src/component/
         echo src/MSS/*.cxz
         echo src/MSS/*.xml
         echo src/MSS/*.html
