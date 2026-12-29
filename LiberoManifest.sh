@@ -148,6 +148,7 @@ create_project_dirs() {
     local d
 
     local project_dirs=(
+        "ext_repos"
         "src"
         "src/hdl"
         "src/components"
@@ -300,13 +301,26 @@ if ! git rev-parse --verify HEAD >/dev/null 2>&1; then
     cat > ReadMe.md <<EOF || fail_in_repo $?
 # $REPO_LEAF
 
-1. Populate \`src/\` (HDL in \`src/hdl/\`, constraints in \`src/constraints/\`, and \`*_recursive.tcl\` in \`src/\`).
-2. Edit \`$CFG_DEST\` (set \`project.name\`, \`device\`, and \`constraints\`).
-3. Run \`$SCRIPTS_PREFIX/LiberoProject.tcl\` in Libero SoC.
-4. Recreate empty folders after clone: \`./LiberoManifest.sh --tree\` (or \`LiberoManifest.bat --tree\`)
-5. Update scripts: \`git subtree pull --prefix $SCRIPTS_PREFIX $SCRIPTS_REPO_URL $SCRIPTS_BRANCH --squash\`
-6. Push scripts:   \`git subtree push --prefix $SCRIPTS_PREFIX $SCRIPTS_REPO_URL $SCRIPTS_BRANCH\`
+1. Populate \`src/\` (HDL in \`src/hdl/\`, constraints in \`src/constraints/\`, SoftConsole projects in \`src/softconsole/\`, and \`*_recursive.tcl\` in \`src/\`).
+2. Edit \`$CFG_DEST\` (set \`project.name\`, \`device\`, \`constraints\`, \`ext_repos\`, and \`softconsole\`).
+3. Build everything headlessly (no GUI required): \`./build.sh\` (Linux) or \`build.bat\` (Windows).
+4. Or run \`$SCRIPTS_PREFIX/LiberoProject.tcl\` inside Libero SoC.
+5. Recreate empty folders after clone: \`./LiberoManifest.sh --tree\` (or \`LiberoManifest.bat --tree\`)
+6. Update scripts: \`git subtree pull --prefix $SCRIPTS_PREFIX $SCRIPTS_REPO_URL $SCRIPTS_BRANCH --squash\`
+7. Push scripts:   \`git subtree push --prefix $SCRIPTS_PREFIX $SCRIPTS_REPO_URL $SCRIPTS_BRANCH\`
 EOF
+
+    cat > build.bat <<EOF || fail_in_repo $?
+@echo off
+call "%~dp0${SCRIPTS_PREFIX//\//\\}\\run_build.bat" %*
+exit /b %ERRORLEVEL%
+EOF
+
+    cat > build.sh <<'EOF' || fail_in_repo $?
+#!/usr/bin/env bash
+exec "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/scripts/run_build.sh" "$@"
+EOF
+    chmod +x build.sh || true
 
     cat > .gitignore <<EOF || fail_in_repo $?
 build/
@@ -320,10 +334,14 @@ BuildLog.txt
 src/MSS/*.cxz
 src/MSS/*.xml
 src/MSS/*.html
+src/softconsole/*/*-debug/
+src/softconsole/*/*-release/
+src/softconsole/*/Debug/
+src/softconsole/*/Release/
 *.bak
 EOF
 
-    git add ReadMe.md .gitignore || fail_in_repo $?
+    git add ReadMe.md .gitignore build.bat build.sh || fail_in_repo $?
     git commit -m "Initial commit for $REPO_LEAF" || fail_in_repo $?
 fi
 

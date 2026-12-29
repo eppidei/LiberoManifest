@@ -128,13 +128,25 @@ if errorlevel 1 (
     (
         echo # !REPO_LEAF!
         echo.
-        echo 1. Populate `src/` ^(HDL in `src/hdl/`, constraints in `src/constraints/`, and `*_recursive.tcl` in `src/`^).
-        echo 2. Edit `!CFG_DEST!` ^(set `project.name`, `device`, and `constraints`^).
-        echo 3. Run `!SCRIPTS_PREFIX!/LiberoProject.tcl` in Libero SoC.
-        echo 4. Recreate empty folders after clone: `LiberoManifest.bat --tree`
-        echo 5. Update scripts: `git subtree pull --prefix !SCRIPTS_PREFIX! !SCRIPTS_REPO_URL! !SCRIPTS_BRANCH! --squash`
-        echo 6. Push scripts:   `git subtree push --prefix !SCRIPTS_PREFIX! !SCRIPTS_REPO_URL! !SCRIPTS_BRANCH!`
+        echo 1. Populate `src/` ^(HDL in `src/hdl/`, constraints in `src/constraints/`, SoftConsole projects in `src/softconsole/`, and `*_recursive.tcl` in `src/`^).
+        echo 2. Edit `!CFG_DEST!` ^(set `project.name`, `device`, `constraints`, `ext_repos`, and `softconsole`^).
+        echo 3. Build everything headlessly ^(no GUI required^): `build.bat` ^(Windows^) or `./build.sh` ^(Linux^).
+        echo 4. Or run `!SCRIPTS_PREFIX!/LiberoProject.tcl` inside Libero SoC.
+        echo 5. Recreate empty folders after clone: `LiberoManifest.bat --tree`
+        echo 6. Update scripts: `git subtree pull --prefix !SCRIPTS_PREFIX! !SCRIPTS_REPO_URL! !SCRIPTS_BRANCH! --squash`
+        echo 7. Push scripts:   `git subtree push --prefix !SCRIPTS_PREFIX! !SCRIPTS_REPO_URL! !SCRIPTS_BRANCH!`
     ) > ReadMe.md || goto :fail_in_repo
+
+    (
+        echo @echo off
+        echo call "%%~dp0!SCRIPTS_PREFIX:/=\!\run_build.bat" %%*
+        echo exit /b %%ERRORLEVEL%%
+    ) > build.bat || goto :fail_in_repo
+
+    (
+        echo #!/usr/bin/env bash
+        echo exec "$^(cd "$^(dirname "${BASH_SOURCE[0]}"^)" && pwd^)/!SCRIPTS_PREFIX!/run_build.sh" "$@"
+    ) > build.sh || goto :fail_in_repo
 
     (
         echo build/
@@ -148,10 +160,14 @@ if errorlevel 1 (
         echo src/MSS/*.cxz
         echo src/MSS/*.xml
         echo src/MSS/*.html
+        echo src/softconsole/*/*-debug/
+        echo src/softconsole/*/*-release/
+        echo src/softconsole/*/Debug/
+        echo src/softconsole/*/Release/
         echo *.bak
     ) > .gitignore || goto :fail_in_repo
 
-    git add ReadMe.md .gitignore || goto :fail_in_repo
+    git add ReadMe.md .gitignore build.bat build.sh || goto :fail_in_repo
     git commit -m "Initial commit for !REPO_LEAF!" || goto :fail_in_repo
 )
 
@@ -203,6 +219,7 @@ REM Note: src\softconsole\hss is intentionally omitted so PullHssSubtree can add
 set "CREATED_DIRS=0"
 set "EXISTING_DIRS=0"
 for %%D in (
+    "ext_repos"
     "src"
     "src\hdl"
     "src\components"
